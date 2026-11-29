@@ -108,6 +108,8 @@ def receive_event():
         return {"Message": "success", "data": incoming_data}, 201
     elif save_result == "duplicate":
         return {"Message": "duplicate", "data": incoming_data}, 200
+    elif save_result == "ignored_stale":
+        return {"result": "ignored_stale", "data": incoming_data}, 200
     elif save_result == "conflict":
         return {"error": "Same event_id, different body (suspicious payload conflict)"}, 409
     else:
