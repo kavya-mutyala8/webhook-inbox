@@ -60,34 +60,42 @@ def save_event_and_state(event_id, order_id, status, version, source, event_time
     try:
         received_at = datetime.datetime.utcnow().isoformat()
 
-        cursor.execute("""INSERT OR IGNORE INTO events 
-               (event_id, order_id, status, version, source, event_timestamp, received_at, body_hash, receive_count)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
-            (event_id, order_id, status, version, source, event_timestamp, received_at, body_hash))
+        cursor.execute("SELECT body_hash FROM events WHERE event_id = ?", (event_id,))
+        existing_event = cursor.fetchone()
 
-        if cursor.rowcount == 1:
-
-            cursor.execute("""INSERT INTO order_state (order_id, current_status, current_version)
-                   VALUES (?, ?, ?)
-                   ON CONFLICT(order_id) DO UPDATE SET
-                   current_status = excluded.current_status,
-                   current_version = excluded.current_version
-                   WHERE excluded.current_version > order_state.current_version""",
-                (order_id, status, version))
-            conn.commit()
-            return "success"
-        else:
+        if existing_event:
             cursor.execute(
                 "UPDATE events SET receive_count = receive_count + 1 WHERE event_id = ?",
                 (event_id,)
             )
-            cursor.execute("SELECT body_hash FROM events WHERE event_id = ?", (event_id,))
-            stored_hash = cursor.fetchone()[0]
+            stored_hash = existing_event[0]
             conn.commit()
-    
+            
             if stored_hash != body_hash:
                 return "conflict"
             return "duplicate"
+
+        cursor.execute("SELECT current_version FROM order_state WHERE order_id = ?", (order_id,))
+        order_row = cursor.fetchone()
+        current_order_version = order_row[0] if order_row else 0
+
+        cursor.execute("""INSERT INTO events 
+               (event_id, order_id, status, version, source, event_timestamp, received_at, body_hash, receive_count)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
+            (event_id, order_id, status, version, source, event_timestamp, received_at, body_hash))
+        
+        if version > current_order_version:
+            cursor.execute("""INSERT INTO order_state (order_id, current_status, current_version)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(order_id) DO UPDATE SET
+                   current_status = excluded.current_status,
+                   current_version = excluded.current_version""",
+                (order_id, status, version))
+            conn.commit()
+            return "success"
+        else:
+            conn.commit()
+            return "ignored_stale"
             
     except sqlite3.Error:
         conn.rollback()
