@@ -3,6 +3,8 @@ import datetime
 
 DB_FILE = "inbox.db"
 
+DOWNSTREAM_OUTAGE = False
+
 def init_db():
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
@@ -18,7 +20,10 @@ def init_db():
     event_timestamp TEXT NOT NULL,
     received_at TEXT NOT NULL,
     body_hash TEXT NOT NULL,
-    receive_count INTEGER NOT NULL DEFAULT 1
+    receive_count INTEGER NOT NULL DEFAULT 1,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    processing_state TEXT NOT NULL DEFAULT 'received',
+    last_error TEXT
     )
     """)
 
@@ -42,14 +47,14 @@ def init_db():
 
     conn.commit()
     conn.close()
-    print("Database 'inbox.db' initialized with 3 production tables.")
+    print("Database 'inbox.db' initialized with W10 fields and 3 production tables.")
 
 def get_event_by_id(event_id):
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT event_id, order_id, status, version, source, body_hash, receive_count FROM events WHERE event_id = ?", (event_id,))
+        cursor.execute("SELECT event_id, order_id, status, version, source, body_hash, receive_count, attempt_count, processing_state, last_error FROM events WHERE event_id = ?", (event_id,))
         return cursor.fetchone()
     finally:
         conn.close()
@@ -80,8 +85,8 @@ def save_event_and_state(event_id, order_id, status, version, source, event_time
         current_order_version = order_row[0] if order_row else 0
 
         cursor.execute("""INSERT INTO events 
-               (event_id, order_id, status, version, source, event_timestamp, received_at, body_hash, receive_count)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
+               (event_id, order_id, status, version, source, event_timestamp, received_at, body_hash, receive_count, attempt_count, processing_state)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'received')""",
             (event_id, order_id, status, version, source, event_timestamp, received_at, body_hash))
         
         if version > current_order_version:
@@ -100,6 +105,53 @@ def save_event_and_state(event_id, order_id, status, version, source, event_time
     except sqlite3.Error:
         conn.rollback()
         return "db_error"
+    finally:
+        conn.close()
+
+def process_event_attempt(event_id, max_attempts=3):
+    """
+    W10 Logic: Handles execution attempts, simulated outages,
+    attempt tracking, and bounded retries.
+    """
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    
+    try:
+        cursor.execute(
+            "SELECT attempt_count, processing_state FROM events WHERE event_id = ?", 
+            (event_id,)
+        )
+        row = cursor.fetchone()
+        if not row:
+            return {"status": "error", "message": "Event not found"}, 404
+        
+        attempts, state = row[0], row[1]
+        
+        if state == 'processed':
+            return {"status": "ignored", "message": "Event already processed"}, 200
+        
+        if attempts >= max_attempts:
+            return {"status": "failed", "message": "Max retry attempts exceeded"}, 400
+
+        new_attempts = attempts + 1
+
+        if DOWNSTREAM_OUTAGE:
+            cursor.execute("""
+                UPDATE events 
+                SET attempt_count = ?, processing_state = 'failed', last_error = 'Simulated downstream outage'
+                WHERE event_id = ?
+            """, (new_attempts, event_id))
+            conn.commit()
+            return {"status": "failed", "attempt": new_attempts, "reason": "Downstream outage"}, 503
+        else:
+            cursor.execute("""
+                UPDATE events 
+                SET attempt_count = ?, processing_state = 'processed', last_error = NULL
+                WHERE event_id = ?
+            """, (new_attempts, event_id))
+            conn.commit()
+            return {"status": "success", "attempt": new_attempts}, 200
+            
     finally:
         conn.close()
 
