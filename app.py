@@ -2,12 +2,21 @@ import os
 import time
 import hmac
 import hashlib
-from flask import Flask, request
+from functools import wraps
+from flask import Flask, request, jsonify
 from dotenv import load_dotenv
-from database import init_db, save_event_and_state
+from database import (
+    init_db, 
+    save_event_and_state, 
+    get_event_by_id, 
+    get_failed_events, 
+    process_event_attempt, 
+    log_replay_audit
+)
 
 load_dotenv()
 SECRET_KEY = os.getenv("WEBHOOK_SECRET")
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "super-secret-admin-token")
 
 if not SECRET_KEY:
     raise RuntimeError("CRITICAL: WEBHOOK_SECRET is missing from environment variables or .env file!")
@@ -25,6 +34,23 @@ def verify(secret: str, message: bytes, provided_signature: str) -> bool:
         return hmac.compare_digest(expected_signature, provided_signature)
     except Exception:
         return False
+
+def admin_required(f):
+    """W11: Decorator to enforce admin token authentication from environment variables."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        auth_header = request.headers.get("Authorization") or request.headers.get("X-Admin-Token")
+        
+        if not auth_header:
+            return jsonify({"error": "Unauthorized: No token provided"}), 401
+        
+        token = auth_header.replace("Bearer ", "").strip()
+        
+        if token != ADMIN_TOKEN:
+            return jsonify({"error": "Forbidden: Invalid admin token"}), 403
+            
+        return f(*args, **kwargs)
+    return decorated_function
 
 ALLOWED_STATUSES = [
     "placed", "paid", "packed", 
@@ -97,7 +123,6 @@ def receive_event():
         return {"error": "version must be an integer greater than or equal to 1"}, 400
 
     incoming_version = raw_version
-
     body_hash = hashlib.sha256(raw_data).hexdigest()
 
     save_result = save_event_and_state(
@@ -114,6 +139,38 @@ def receive_event():
         return {"error": "Same event_id, different body (suspicious payload conflict)"}, 409
     else:
         return {"error": "Service Unavailable (Database Error)"}, 503
+
+@app.route("/failed", methods=["GET"])
+@admin_required
+def list_failed_events():
+    """W11: Admin-only endpoint to list all failed events with error reasons."""
+    failed_events = get_failed_events()
+    return jsonify({"failed_events": failed_events, "count": len(failed_events)}), 200
+
+@app.route("/replay/<event_id>", methods=["POST"])
+@admin_required
+def replay_event(event_id):
+    """W11: Admin-only safe replay endpoint for failed events with audit logging."""
+    event = get_event_by_id(event_id)
+    
+    if not event:
+        log_replay_audit(event_id, who="admin", result="not_found")
+        return jsonify({"error": "Event does not exist"}), 404
+        
+    if event["processing_state"] != "failed":
+        log_replay_audit(event_id, who="admin", result="never_failed")
+        return jsonify({"message": "Event never failed or has already been processed"}), 400
+
+    result, status_code = process_event_attempt(event_id)
+    
+    audit_result = "success" if status_code == 200 else "failed_retry"
+    log_replay_audit(event_id, who="admin", result=audit_result)
+    
+    return jsonify({
+        "message": "Replay attempt executed",
+        "event_id": event_id,
+        "processing_result": result
+    }), status_code
 
 @app.errorhandler(413)
 def request_entity_too_large(error):
