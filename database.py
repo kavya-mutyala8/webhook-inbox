@@ -47,7 +47,7 @@ def init_db():
 
     conn.commit()
     conn.close()
-    print("Database 'inbox.db' initialized with W10 fields and 3 production tables.")
+    print("Database 'inbox.db' initialized with W10/W11 tables and fields.")
 
 def get_event_by_id(event_id):
     conn = sqlite3.connect(DB_FILE)
@@ -56,6 +56,32 @@ def get_event_by_id(event_id):
     try:
         cursor.execute("SELECT event_id, order_id, status, version, source, body_hash, receive_count, attempt_count, processing_state, last_error FROM events WHERE event_id = ?", (event_id,))
         return cursor.fetchone()
+    finally:
+        conn.close()
+
+def get_failed_events():
+    """W11: Fetches all events currently in the 'failed' state."""
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT * FROM events WHERE processing_state = 'failed'")
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+def log_replay_audit(event_id, who, result):
+    """W11: Writes an audit record for every replay attempt."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    try:
+        when_timestamp = datetime.datetime.utcnow().isoformat()
+        cursor.execute(
+            """INSERT INTO replay_audit (event_id, who, when_timestamp, result)
+               VALUES (?, ?, ?, ?)""",
+            (event_id, who, when_timestamp, result)
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -110,7 +136,7 @@ def save_event_and_state(event_id, order_id, status, version, source, event_time
 
 def process_event_attempt(event_id, max_attempts=3):
     """
-    W10 Logic: Handles execution attempts, simulated outages,
+    W10/W11 Logic: Handles execution attempts, simulated outages,
     attempt tracking, and bounded retries.
     """
     conn = sqlite3.connect(DB_FILE)
