@@ -16,10 +16,13 @@ from database import (
 
 load_dotenv()
 SECRET_KEY = os.getenv("WEBHOOK_SECRET")
-ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "super-secret-admin-token")
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN")
 
 if not SECRET_KEY:
     raise RuntimeError("CRITICAL: WEBHOOK_SECRET is missing from environment variables or .env file!")
+
+if not ADMIN_TOKEN:
+    raise RuntimeError("CRITICAL: ADMIN_TOKEN is missing from environment variables or .env file!")
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 10 * 1024
@@ -46,7 +49,7 @@ def admin_required(f):
         
         token = auth_header.replace("Bearer ", "").strip()
         
-        if token != ADMIN_TOKEN:
+        if not hmac.compare_digest(ADMIN_TOKEN.encode("utf-8"), token.encode("utf-8")):
             return jsonify({"error": "Forbidden: Invalid admin token"}), 403
             
         return f(*args, **kwargs)
@@ -154,17 +157,16 @@ def replay_event(event_id):
     event = get_event_by_id(event_id)
     
     if not event:
-        log_replay_audit(event_id, who="admin", result="not_found")
+        log_replay_audit(event_id, who="admin", result="404")
         return jsonify({"error": "Event does not exist"}), 404
         
     if event["processing_state"] != "failed":
-        log_replay_audit(event_id, who="admin", result="never_failed")
-        return jsonify({"message": "Event never failed or has already been processed"}), 400
+        log_replay_audit(event_id, who="admin", result="409")
+        return jsonify({"error": "Event is not failed, nothing to replay"}), 409
 
     result, status_code = process_event_attempt(event_id)
     
-    audit_result = "success" if status_code == 200 else "failed_retry"
-    log_replay_audit(event_id, who="admin", result=audit_result)
+    log_replay_audit(event_id, who="admin", result=str(status_code))
     
     return jsonify({
         "message": "Replay attempt executed",
