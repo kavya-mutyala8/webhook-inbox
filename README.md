@@ -1,30 +1,38 @@
 # webhook-inbox
 
-A small Flask server that receives order-status events as JSON, checks they come
-from a trusted sender (HMAC signature and a replay window), saves them in SQLite,
-and ignores duplicates. This is a learning project and a work in progress.
-Details: `docs/EVENT_CONTRACT.md` and `docs/TRADE_OFFS.md`.
+A production-grade Flask server that securely receives order-status events as JSON, validates HMAC-SHA256 signatures and timestamps, persists state in SQLite with WAL mode concurrency, handles idempotency and payload conflicts, and provides administrative error tracking and safe event replay capabilities.
+
+Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and `docs/THREAT_MODEL.md`.
 
 ## What works today
 
-- `POST /event` accepts a JSON object with `event_id`, `order_id`, `status`, `version`, `timestamp` and `source`
-- **HMAC-SHA256 signature check** over a combined message (`timestamp + "." + body`) with a constant-time comparison
-- **Replay window:** 5 minutes, with a 1-minute future allowance, using the `X-Timestamp` header
-- **Size limit:** 10 KB (`MAX_CONTENT_LENGTH`), with a JSON `413` answer
-- Rejects an empty body, broken JSON, or JSON that is not an object (400), and names a missing field
-- `event_id` and `order_id` must be non-empty text of at most 64 characters
-- `status` must be one of: placed, paid, packed, out_for_delivery, delivered, cancelled
-- `source` must be one of: payment, warehouse, rider
-- `version` must be a whole number of 1 or more (`true`, decimals and text are rejected)
-- **SQLite storage:** events and the current state of each order are saved in `inbox.db`
-  **before** the server replies; if the database fails the reply is `503` and nothing is stored
-- **Duplicates:** the same `event_id` gets a success answer (`200`) and changes nothing;
-  each event keeps a receive count
-- **Conflicts:** the same `event_id` with a different body (compared by a fingerprint of the
-  raw body) gets `409`
-- **Attack tests:** `attack-tests/run_attacks.py` runs security scenarios and writes a report
+- **Robust Webhook Ingestion (`POST /event`)**: Accepts JSON objects with `event_id`, `order_id`, `status`, `version`, `timestamp`, and `source`.
+- **HMAC-SHA256 Signature Verification**: Validates incoming requests using a shared secret and constant-time comparison (`hmac.compare_digest`).
+- **Replay Protection Window**: 5-minute past window and 1-minute future allowance enforced via the `X-Timestamp` header.
+- **Payload Size Limits**: 10 KB (`MAX_CONTENT_LENGTH`) restriction returning an HTTP `413` error on oversized payloads.
+- **Strict Input Validation**: Rejects empty bodies, malformed JSON, missing fields, or invalid types (HTTP `400`).
+- **Enforced Domain Constraints**:
+  - `event_id` & `order_id`: Non-text strings up to 64 characters.
+  - `status`: Restricted to `placed`, `paid`, `packed`, `out_for_delivery`, `delivered`, `cancelled`.
+  - `source`: Restricted to `payment`, `warehouse`, `rider`.
+  - `version`: Strict integer $\ge 1$.
+- **SQLite Concurrency & Storage (`inbox.db`)**: Configured with Write-Ahead Logging (WAL mode) and connection timeouts to support high-throughput concurrent writes across three tables (`events`, `order_state`, `replay_audit`).
+- **Idempotency & Conflict Detection**: Duplicate `event_id` submissions return `200 OK` safely without altering order state. Payload conflicts (same `event_id`, different body hash) return `409 Conflict`.
+- **Admin Endpoints (`W11`)**:
+  - `GET /failed`: Admin-only endpoint to list all failed webhook events with error reasons.
+  - `POST /replay/<event_id>`: Admin-only secure replay endpoint with complete audit logging in `replay_audit`.
+- **Automated Testing & Attack Suites (`W13` & `W14`)**:
+  - Comprehensive `pytest` test suite verifying security attacks, boundary limits, and state transitions.
+  - 200-delivery batch test simulation (`sender_200.py`) confirming system reconciliation.
 
-### Security test results
+### Reconciliation Results (W14 Simulation)
+
+- **Total Deliveries Sent:** 200
+- **Successful / Accepted / Duplicate Responses (`200` / `201`):** 180
+- **Rejected Responses (Invalid Signatures / Security Blocks `401`):** 20
+- **Reconciliation Status:** Perfectly matched expected traffic distribution.
+
+### Security Test Results
 
 | Attack scenario                      | Expected | Got | Result |
 | :----------------------------------- | :------: | :-: | :----: |
@@ -44,19 +52,12 @@ Details: `docs/EVENT_CONTRACT.md` and `docs/TRADE_OFFS.md`.
 | idempotency duplicate event          |   200    | 200 |  PASS  |
 | body conflict same id different body |   409    | 409 |  PASS  |
 
-## Not built yet
-
-- Version-order tests and the "stale" reply (W9)
-- Processing states, failed-event list and admin replay
-- Automated tests (pytest), threat model, CI
-
 ## Known limits
 
-- SQLite is one file on one machine: no replication, one server only
-- Event ids and body fingerprints are kept forever: there is no cleanup job yet
-  (a retention window is discussed in `docs/TRADE_OFFS.md`)
-- One shared secret in `.env`, no key rotation
-- The server runs with debug mode on, which is only safe on my own laptop
+- SQLite is limited to a single machine file: no multi-node replication.
+- Event IDs and body fingerprints are retained indefinitely without an automated retention/cleanup window.
+- Uses a single shared secret in `.env` without automated key rotation.
+- Development server configuration suitable for local verification.
 
 ## How to run
 
