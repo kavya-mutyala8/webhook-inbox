@@ -6,8 +6,9 @@ DB_FILE = "inbox.db"
 DOWNSTREAM_OUTAGE = False
 
 def init_db():
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, timeout=30.0)
     cursor = conn.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL;")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS events (
@@ -47,10 +48,10 @@ def init_db():
 
     conn.commit()
     conn.close()
-    print("Database 'inbox.db' initialized with W10/W11 tables and fields.")
+    print("Database 'inbox.db' initialized with WAL mode and W10/W11 tables.")
 
 def get_event_by_id(event_id):
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, timeout=30.0)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     try:
@@ -61,7 +62,7 @@ def get_event_by_id(event_id):
 
 def get_failed_events():
     """W11: Fetches all events currently in the 'failed' state."""
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, timeout=30.0)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     try:
@@ -72,7 +73,7 @@ def get_failed_events():
 
 def log_replay_audit(event_id, who, result):
     """W11: Writes an audit record for every replay attempt."""
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, timeout=30.0)
     cursor = conn.cursor()
     try:
         when_timestamp = datetime.datetime.utcnow().isoformat()
@@ -86,7 +87,7 @@ def log_replay_audit(event_id, who, result):
         conn.close()
 
 def save_event_and_state(event_id, order_id, status, version, source, event_timestamp, body_hash):
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, timeout=30.0)
     cursor = conn.cursor()
     try:
         received_at = datetime.datetime.utcnow().isoformat()
@@ -135,11 +136,7 @@ def save_event_and_state(event_id, order_id, status, version, source, event_time
         conn.close()
 
 def process_event_attempt(event_id, max_attempts=3):
-    """
-    W10/W11 Logic: Handles execution attempts, simulated outages,
-    attempt tracking, and bounded retries.
-    """
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, timeout=30.0)
     cursor = conn.cursor()
     
     try:
