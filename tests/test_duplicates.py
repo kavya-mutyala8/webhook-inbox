@@ -1,4 +1,3 @@
-import json
 from conftest import signed_post
 
 def test_one_event_sent_five_times_creates_one_effect(client):
