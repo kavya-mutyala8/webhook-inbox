@@ -85,7 +85,7 @@ def run_200_deliveries():
         if i % 50 == 0:
             print(f"Progress: Sent {i}/200 requests...")
 
-    print(f"\nFinished 200 deliveries!")
+    print("\nFinished 200 deliveries!")
     print(f"Successful / Accepted / Duplicate (200/201): {success_count}")
     print(f"Rejected / Other responses: {other_count}")
 
