@@ -12,7 +12,7 @@ Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and 
 - **Payload Size Limits**: 10 KB (`MAX_CONTENT_LENGTH`) restriction returning an HTTP `413` error on oversized payloads.
 - **Strict Input Validation**: Rejects empty bodies, malformed JSON, missing fields, or invalid types (HTTP `400`).
 - **Enforced Domain Constraints**:
-  - `event_id` & `order_id`: Non-text strings up to 64 characters.
+  - `event_id` & `order_id`: Non-empty text strings up to 64 characters.
   - `status`: Restricted to `placed`, `paid`, `packed`, `out_for_delivery`, `delivered`, `cancelled`.
   - `source`: Restricted to `payment`, `warehouse`, `rider`.
   - `version`: Strict integer $\ge 1$.
@@ -21,6 +21,7 @@ Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and 
 - **Admin Endpoints (`W11`)**:
   - `GET /failed`: Admin-only endpoint to list all failed webhook events with error reasons.
   - `POST /replay/<event_id>`: Admin-only secure replay endpoint with complete audit logging in `replay_audit`.
+  - _Note: Administrative endpoints require authentication via header: `Authorization: Bearer <ADMIN_TOKEN>` or `X-Admin-Token: <ADMIN_TOKEN>`._
 - **Automated Testing & Attack Suites (`W13` & `W14`)**:
   - Comprehensive `pytest` test suite verifying security attacks, boundary limits, and state transitions.
   - 200-delivery batch test simulation (`sender_200.py`) confirming system reconciliation.
@@ -63,14 +64,23 @@ Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and 
 
 Tested on Windows with Python 3.14.
 
-```bash
+````bash
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
+copy .env.example .env        # (Linux/macOS: cp .env.example .env)
+# Open .env and set your real WEBHOOK_SECRET and ADMIN_TOKEN values
 python app.py
 
-## AI help
+## How to test
 
+```bash
+pytest                               # Run unit and security attack test suite
+python attack-tests/run_attacks.py   # Run live attack simulation (Flask server must be running)
+python sender_200.py                 # Run 200-delivery batch test and reconciliation
+
+## AI help
 I wrote the code myself. I used Claude as an reviewer, and
 some documentation was drafted with AI help and then edited by me.
-```
+
+````
