@@ -129,17 +129,16 @@ def attack_13_duplicate_event():
     body = get_base_body(event_id)
     body_bytes = json.dumps(body).encode("utf-8")
     stamp = stamp_for(str(now), body_bytes)
-    send(body, str(now), stamp) # First send -> 201
-    return send(body, str(now), stamp) # Second send -> 200 duplicate
+    send(body, str(now), stamp) 
+    return send(body, str(now), stamp) 
 
 def attack_14_conflict_event():
     event_id = f"evt_conf_{time.time()}"
     body1 = get_base_body(event_id)
     body1_bytes = json.dumps(body1).encode("utf-8")
     stamp1 = stamp_for(str(now), body1_bytes)
-    send(body1, str(now), stamp1) # First send -> 201
+    send(body1, str(now), stamp1) 
     
-    # Same ID, different body -> 409 conflict
     body2 = get_base_body(event_id)
     body2["order_id"] = "ord_conflict_999"
     body2_bytes = json.dumps(body2).encode("utf-8")
