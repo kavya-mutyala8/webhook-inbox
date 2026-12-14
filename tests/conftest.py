@@ -8,6 +8,7 @@ import requests
 
 os.environ["WEBHOOK_SECRET"] = "test-webhook-secret"
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
+os.environ["INTERNAL_API_SECRET"] = "test-internal-secret"
 
 import app
 import database
@@ -30,9 +31,10 @@ def setup_test_db(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def mock_nostalgia_http(monkeypatch):
+    monkeypatch.setattr(database, "INTERNAL_API_SECRET", "test-internal-secret")
+    monkeypatch.setattr(database, "DOWNSTREAM_OUTAGE", False)
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: _DummyResponse())
-    if hasattr(database, "requests"):
-        monkeypatch.setattr(database.requests, "post", lambda *args, **kwargs: _DummyResponse())
+    monkeypatch.setattr(database.requests, "post", lambda *args, **kwargs: _DummyResponse())
 
 
 @pytest.fixture
