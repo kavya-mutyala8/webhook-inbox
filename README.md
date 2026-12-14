@@ -1,86 +1,107 @@
 # webhook-inbox
 
-A production-grade Flask server that securely receives order-status events as JSON, validates HMAC-SHA256 signatures and timestamps, persists state in SQLite with WAL mode concurrency, handles idempotency and payload conflicts, and provides administrative error tracking and safe event replay capabilities.
+A Flask webhook receiver that rejects forged, replayed and duplicate order events.
+
+Order-status updates arrive from other services (payment, warehouse, rider), and any of them can retry, send the same event twice, or be impersonated. This server sits in front of the order system and only accepts events that are signed, fresh and not duplicates. It was built to power order updates for [Nostalgia](https://github.com/kavya-mutyala8/nostalgia).
+
+**Demo:** not deployed. It runs locally in about a minute (see [How to run](#how-to-run)).
+
+**Tech stack:** Python 3.11+ · Flask · SQLite (WAL mode) · pytest · GitHub Actions
 
 Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and `docs/THREAT_MODEL.md`.
 
+## Security design
+
+| Protection        | How it works                                                                                                                                                                                       |
+| :---------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Signature check   | Each request is signed with HMAC-SHA256 over `"<timestamp>." + raw_body` using a shared secret. Signatures are compared in constant time (`hmac.compare_digest`). A wrong signature returns `401`. |
+| Replay protection | The `X-Timestamp` header must be within 5 minutes in the past and 1 minute in the future, otherwise `401`.                                                                                         |
+| Idempotency       | Events are keyed by `event_id` plus a hash of the body. The same event again returns `200` and changes nothing. The same `event_id` with a different body returns `409`.                           |
+| Admin access      | `GET /failed` and `POST /replay/<event_id>` need `ADMIN_TOKEN`, also compared in constant time.                                                                                                    |
+| Audit trail       | Every replay is written to the `replay_audit` table.                                                                                                                                               |
+| Input limits      | Bodies over 10 KB return `413`. Empty, malformed or invalid JSON returns `400`.                                                                                                                    |
+
 ## What works today
 
-- **Robust Webhook Ingestion (`POST /event`)**: Accepts JSON objects with `event_id`, `order_id`, `status`, `version`, `timestamp`, and `source`.
-- **HMAC-SHA256 Signature Verification**: Validates incoming requests using a shared secret and constant-time comparison (`hmac.compare_digest`).
-- **Replay Protection Window**: 5-minute past window and 1-minute future allowance enforced via the `X-Timestamp` header.
-- **Payload Size Limits**: 10 KB (`MAX_CONTENT_LENGTH`) restriction returning an HTTP `413` error on oversized payloads.
-- **Strict Input Validation**: Rejects empty bodies, malformed JSON, missing fields, or invalid types (HTTP `400`).
-- **Enforced Domain Constraints**:
-  - `event_id` & `order_id`: Non-empty text strings up to 64 characters.
-  - `status`: Restricted to `placed`, `paid`, `packed`, `out_for_delivery`, `delivered`, `cancelled`.
-  - `source`: Restricted to `payment`, `warehouse`, `rider`.
-  - `version`: Strict integer $\ge 1$.
-- **SQLite Concurrency & Storage (`inbox.db`)**: Configured with Write-Ahead Logging (WAL mode) and connection timeouts to support high-throughput concurrent writes across three tables (`events`, `order_state`, `replay_audit`).
-- **Idempotency & Conflict Detection**: Duplicate `event_id` submissions return `200 OK` safely without altering order state. Payload conflicts (same `event_id`, different body hash) return `409 Conflict`.
-- **Admin Endpoints (`W11`)**:
-  - `GET /failed`: Admin-only endpoint to list all failed webhook events with error reasons.
-  - `POST /replay/<event_id>`: Admin-only secure replay endpoint with complete audit logging in `replay_audit`.
-  - _Note: Administrative endpoints require authentication via header: `Authorization: Bearer <ADMIN_TOKEN>` or `X-Admin-Token: <ADMIN_TOKEN>`._
-- **Automated Testing & Attack Suites (`W13` & `W14`)**:
-  - Comprehensive `pytest` test suite verifying security attacks, boundary limits, and state transitions.
-  - 200-delivery batch test simulation (`sender_200.py`) confirming system reconciliation.
+- **Webhook ingestion (`POST /event`)**: accepts JSON objects with `event_id`, `order_id`, `status`, `version`, `timestamp`, and `source`.
+- **HMAC-SHA256 signature verification**: validates every request using a shared secret and constant-time comparison.
+- **Replay protection window**: 5-minute past window and 1-minute future allowance, enforced via the `X-Timestamp` header.
+- **Payload size limit**: 10 KB (`MAX_CONTENT_LENGTH`), returning HTTP `413` on oversized payloads.
+- **Strict input validation**: rejects empty bodies, malformed JSON, missing fields, or invalid types (HTTP `400`).
+- **Enforced domain constraints**:
+  - `event_id` and `order_id`: non-empty text strings up to 64 characters.
+  - `status`: one of `placed`, `paid`, `packed`, `out_for_delivery`, `delivered`, `cancelled`.
+  - `source`: one of `payment`, `warehouse`, `rider`.
+  - `version`: integer ≥ 1.
+- **SQLite storage (`inbox.db`)**: Write-Ahead Logging (WAL mode) and connection timeouts support concurrent writes across three tables (`events`, `order_state`, `replay_audit`).
+- **Idempotency and conflict detection**: a duplicate `event_id` returns `200 OK` without changing order state. A payload conflict (same `event_id`, different body hash) returns `409 Conflict`.
+- **Admin endpoints (W11)**:
+  - `GET /failed`: lists all failed webhook events with error reasons.
+  - `POST /replay/<event_id>`: replays an event, with every replay logged in `replay_audit`.
+  - Both require `Authorization: Bearer <ADMIN_TOKEN>` or `X-Admin-Token: <ADMIN_TOKEN>`.
+- **Automated testing and attack suites (W13 and W14)**:
+  - A `pytest` suite covering security attacks, boundary limits and state transitions.
+  - A 200-delivery batch simulation (`sender_200.py`) that checks the system reconciles correctly.
 
-### Reconciliation Results (W14 Simulation)
+### Reconciliation results (W14 simulation)
 
-- **Total Deliveries Sent:** 200
-- **Successful / Accepted / Duplicate Responses (`200` / `201`):** 180
-- **Rejected Responses (Invalid Signatures / Security Blocks `401`):** 20
-- **Reconciliation Status:** Perfectly matched expected traffic distribution.
+- **Total deliveries sent:** 200
+- **Accepted, duplicate and successful responses (`200` / `201`):** 180
+- **Rejected responses (invalid signatures and security blocks, `401`):** 20
+- **Reconciliation status:** matched the expected traffic distribution.
 
-### Security Test Results
+### Security test results
 
-| Attack scenario                      | Expected | Got | Result |
-| :----------------------------------- | :------: | :-: | :----: |
-| control: a normal letter             |   201    | 201 |  PASS  |
-| forged signature (wrong key)         |   401    | 401 |  PASS  |
-| tampered body, old stamp             |   401    | 401 |  PASS  |
-| replay: signed, but 6 min old        |   401    | 401 |  PASS  |
-| future time (1 hr ahead)             |   401    | 401 |  PASS  |
-| time header swapped                  |   401    | 401 |  PASS  |
-| no signature header                  |   401    | 401 |  PASS  |
-| no time header                       |   401    | 401 |  PASS  |
-| strange time (abc)                   |   401    | 401 |  PASS  |
-| strange signature (accent/invalid)   |   401    | 401 |  PASS  |
-| boundary: 9 KB under limit           |   201    | 201 |  PASS  |
-| boundary: 2 MB over limit            |   413    | 413 |  PASS  |
-| control again: server still alive    |   201    | 201 |  PASS  |
-| idempotency duplicate event          |   200    | 200 |  PASS  |
-| body conflict same id different body |   409    | 409 |  PASS  |
+| Attack scenario                        | Expected | Got | Result |
+| :------------------------------------- | :------: | :-: | :----: |
+| control: a normal letter               |   201    | 201 |  PASS  |
+| forged signature (wrong key)           |   401    | 401 |  PASS  |
+| tampered body, old stamp               |   401    | 401 |  PASS  |
+| replay: signed, but 6 min old          |   401    | 401 |  PASS  |
+| future time (1 hr ahead)               |   401    | 401 |  PASS  |
+| time header swapped                    |   401    | 401 |  PASS  |
+| no signature header                    |   401    | 401 |  PASS  |
+| no time header                         |   401    | 401 |  PASS  |
+| strange time (abc)                     |   401    | 401 |  PASS  |
+| strange signature (accent/invalid)     |   401    | 401 |  PASS  |
+| boundary: 9 KB under limit             |   201    | 201 |  PASS  |
+| boundary: 2 MB over limit              |   413    | 413 |  PASS  |
+| control again: server still alive      |   201    | 201 |  PASS  |
+| idempotency duplicate event            |   200    | 200 |  PASS  |
+| body conflict, same id, different body |   409    | 409 |  PASS  |
 
 ## Known limits
 
-- SQLite is limited to a single machine file: no multi-node replication.
-- Event IDs and body fingerprints are retained indefinitely without an automated retention/cleanup window.
-- Uses a single shared secret in `.env` without automated key rotation.
-- Development server configuration suitable for local verification.
+- SQLite is a single-machine file: no multi-node replication.
+- Event IDs and body fingerprints are kept indefinitely, with no automated retention or cleanup window.
+- Uses a single shared secret in `.env`, with no automated key rotation.
+- Runs on the Flask development server. It is suitable for local verification, not for production.
 
 ## How to run
 
 Tested on Windows with Python 3.14.
 
-````bash
+```bash
 python -m venv venv
-venv\Scripts\activate
+venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
-copy .env.example .env        # (Linux/macOS: cp .env.example .env)
-# Open .env and set your real WEBHOOK_SECRET and ADMIN_TOKEN values
+copy .env.example .env         # macOS/Linux: cp .env.example .env
+```
+
+Open `.env` and set real values for `WEBHOOK_SECRET`, `ADMIN_TOKEN` and `INTERNAL_API_SECRET`. Then start the server:
+
+```bash
 python app.py
+```
 
 ## How to test
 
 ```bash
-pytest                               # Run unit and security attack test suite
-python attack-tests/run_attacks.py   # Run live attack simulation (Flask server must be running)
-python sender_200.py                 # Run 200-delivery batch test and reconciliation
+pytest                               # unit and security attack test suite
+python attack-tests/run_attacks.py   # live attack simulation (the Flask server must be running)
+python sender_200.py                 # 200-delivery batch test and reconciliation
+```
 
 ## AI help
-I wrote the code myself. I used Claude as an reviewer, and
-some documentation was drafted with AI help and then edited by me.
 
-````
+I wrote the code myself. I used Claude as a reviewer, and some documentation was drafted with AI help and then edited by me.
