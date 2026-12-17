@@ -1,14 +1,14 @@
-# webhook-inbox
+# Webhook Inbox
 
 A Flask webhook receiver that rejects forged, replayed and duplicate order events.
 
-Order-status updates arrive from other services (payment, warehouse, rider), and any of them can retry, send the same event twice, or be impersonated. This server sits in front of the order system and only accepts events that are signed, fresh and not duplicates. It was built to power order updates for [Nostalgia](https://github.com/kavya-mutyala8/nostalgia).
+Order-status updates arrive from other services (payment, warehouse, rider), and any of them can retry, send the same event twice, or be impersonated. This server sits in front of the order system and only accepts events that are signed, fresh and not duplicates. It was built to power order updates for Nostalgia.
 
 **Demo:** not deployed. It runs locally in about a minute (see [How to run](#how-to-run)).
 
 **Tech stack:** Python 3.11+ · Flask · SQLite (WAL mode) · pytest · GitHub Actions
 
-Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and `docs/THREAT_MODEL.md`.
+**Details and specifications:** `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and `docs/THREAT_MODEL.md`.
 
 ## Security design
 
@@ -32,7 +32,7 @@ Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and 
   - `event_id` and `order_id`: non-empty text strings up to 64 characters.
   - `status`: one of `placed`, `paid`, `packed`, `out_for_delivery`, `delivered`, `cancelled`.
   - `source`: one of `payment`, `warehouse`, `rider`.
-  - `version`: integer ≥ 1.
+  - `version`: integer `>= 1`.
 - **SQLite storage (`inbox.db`)**: Write-Ahead Logging (WAL mode) and connection timeouts support concurrent writes across three tables (`events`, `order_state`, `replay_audit`).
 - **Idempotency and conflict detection**: a duplicate `event_id` returns `200 OK` without changing order state. A payload conflict (same `event_id`, different body hash) returns `409 Conflict`.
 - **Admin endpoints (W11)**:
@@ -40,35 +40,35 @@ Details and specifications: `docs/EVENT_CONTRACT.md`, `docs/TRADE_OFFS.md`, and 
   - `POST /replay/<event_id>`: replays an event, with every replay logged in `replay_audit`.
   - Both require `Authorization: Bearer <ADMIN_TOKEN>` or `X-Admin-Token: <ADMIN_TOKEN>`.
 - **Automated testing and attack suites (W13 and W14)**:
-  - A `pytest` suite covering security attacks, boundary limits and state transitions.
+  - A pytest suite covering security attacks, boundary limits and state transitions.
   - A 200-delivery batch simulation (`sender_200.py`) that checks the system reconciles correctly.
 
-### Reconciliation results (W14 simulation)
+## Reconciliation results (W14 simulation)
 
 - **Total deliveries sent:** 200
 - **Accepted, duplicate and successful responses (`200` / `201`):** 180
 - **Rejected responses (invalid signatures and security blocks, `401`):** 20
 - **Reconciliation status:** matched the expected traffic distribution.
 
-### Security test results
+## Security test results
 
 | Attack scenario                        | Expected | Got | Result |
-| :------------------------------------- | :------: | :-: | :----: |
-| control: a normal letter               |   201    | 201 |  PASS  |
-| forged signature (wrong key)           |   401    | 401 |  PASS  |
-| tampered body, old stamp               |   401    | 401 |  PASS  |
-| replay: signed, but 6 min old          |   401    | 401 |  PASS  |
-| future time (1 hr ahead)               |   401    | 401 |  PASS  |
-| time header swapped                    |   401    | 401 |  PASS  |
-| no signature header                    |   401    | 401 |  PASS  |
-| no time header                         |   401    | 401 |  PASS  |
-| strange time (abc)                     |   401    | 401 |  PASS  |
-| strange signature (accent/invalid)     |   401    | 401 |  PASS  |
-| boundary: 9 KB under limit             |   201    | 201 |  PASS  |
-| boundary: 2 MB over limit              |   413    | 413 |  PASS  |
-| control again: server still alive      |   201    | 201 |  PASS  |
-| idempotency duplicate event            |   200    | 200 |  PASS  |
-| body conflict, same id, different body |   409    | 409 |  PASS  |
+| :------------------------------------- | :------- | :-- | :----- |
+| control: a normal letter               | 201      | 201 | PASS   |
+| forged signature (wrong key)           | 401      | 401 | PASS   |
+| tampered body, old stamp               | 401      | 401 | PASS   |
+| replay: signed, but 6 min old          | 401      | 401 | PASS   |
+| future time (1 hr ahead)               | 401      | 401 | PASS   |
+| time header swapped                    | 401      | 401 | PASS   |
+| no signature header                    | 401      | 401 | PASS   |
+| no time header                         | 401      | 401 | PASS   |
+| strange time (abc)                     | 401      | 401 | PASS   |
+| strange signature (accent/invalid)     | 401      | 401 | PASS   |
+| boundary: 9 KB under limit             | 201      | 201 | PASS   |
+| boundary: 2 MB over limit              | 413      | 413 | PASS   |
+| control again: server still alive      | 201      | 201 | PASS   |
+| idempotency duplicate event            | 200      | 200 | PASS   |
+| body conflict, same id, different body | 409      | 409 | PASS   |
 
 ## Known limits
 
@@ -88,16 +88,17 @@ pip install -r requirements.txt
 copy .env.example .env         # macOS/Linux: cp .env.example .env
 ```
 
-Open `.env` and set real values for `WEBHOOK_SECRET`, `ADMIN_TOKEN` and `INTERNAL_API_SECRET`. Then start the server:
+Open `.env` and set values for `WEBHOOK_SECRET`, `ADMIN_TOKEN`, `INTERNAL_API_SECRET`, `NOSTALGIA_INTERNAL_URL` (e.g., `http://127.0.0.1:5001/internal/order-status`), and `PORT` (`5000` when Nostalgia runs on `5001`). Then start the server:
 
 ```bash
+set PORT=5000
 python app.py
 ```
 
 ## How to test
 
 ```bash
-pytest                               # unit and security attack test suite
+pytest -q                            # unit and security attack test suite
 python attack-tests/run_attacks.py   # live attack simulation (the Flask server must be running)
 python sender_200.py                 # 200-delivery batch test and reconciliation
 ```
