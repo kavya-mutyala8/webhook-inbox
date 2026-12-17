@@ -193,6 +193,6 @@ def request_entity_too_large(error):
 
 
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", 5001))
+    port = int(os.getenv("PORT", 5000))
     debug_enabled = os.getenv("FLASK_DEBUG", "").strip().lower() in ("1", "true", "yes")
     app.run(host="127.0.0.1", port=port, debug=debug_enabled)
