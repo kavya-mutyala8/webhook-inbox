@@ -9,9 +9,9 @@ load_dotenv()
 DB_FILE = "inbox.db"
 DOWNSTREAM_OUTAGE = False
 NOSTALGIA_INTERNAL_URL = os.getenv(
-    "NOSTALGIA_INTERNAL_URL", "http://127.0.0.1:5000/internal/order-status"
-)
-INTERNAL_API_SECRET = os.getenv("INTERNAL_API_SECRET", "")
+    "NOSTALGIA_INTERNAL_URL", "http://127.0.0.1:5001/internal/order-status"
+).strip()
+INTERNAL_API_SECRET = os.getenv("INTERNAL_API_SECRET", "").strip()
 
 
 def init_db():
